@@ -1,7 +1,8 @@
-# DPI Engine - Deep Packet Inspection System
+# Deep Packet Inspection (Node.js)
 
+By **Md Aashif Raza**
 
-This document explains **everything** about this project - from basic networking concepts to the complete code architecture. After reading this, you should understand exactly how packets flow through the system without needing to read the code.
+This document explains **everything** about this project - from basic networking concepts to the complete code architecture of the Node.js DPI engine. After reading this, you should understand exactly how packets flow through the system without needing to read the code.
 
 ---
 
@@ -12,7 +13,7 @@ This document explains **everything** about this project - from basic networking
 3. [Project Overview](#3-project-overview)
 4. [File Structure](#4-file-structure)
 5. [The Journey of a Packet (Simple Version)](#5-the-journey-of-a-packet-simple-version)
-6. [The Journey of a Packet (Multi-threaded Version)](#6-the-journey-of-a-packet-multi-threaded-version)
+6. [The Journey of a Packet (Event-Driven Production Version)](#6-the-journey-of-a-packet-event-driven-production-version)
 7. [Deep Dive: Each Component](#7-deep-dive-each-component)
 8. [How SNI Extraction Works](#8-how-sni-extraction-works)
 9. [How Blocking Works](#9-how-blocking-works)
@@ -32,7 +33,7 @@ This document explains **everything** about this project - from basic networking
 - **Security**: Detect malware or intrusion attempts
 
 ### What Our DPI Engine Does:
-```
+```text
 User Traffic (PCAP) → [DPI Engine] → Filtered Traffic (PCAP)
                            ↓
                     - Identifies apps (YouTube, Facebook, etc.)
@@ -48,7 +49,7 @@ User Traffic (PCAP) → [DPI Engine] → Filtered Traffic (PCAP)
 
 When you visit a website, data travels through multiple "layers":
 
-```
+```text
 ┌─────────────────────────────────────────────────────────┐
 │ Layer 7: Application    │ HTTP, TLS, DNS               │
 ├─────────────────────────────────────────────────────────┤
@@ -64,7 +65,7 @@ When you visit a website, data travels through multiple "layers":
 
 Every network packet is like a **Russian nesting doll** - headers wrapped inside headers:
 
-```
+```text
 ┌──────────────────────────────────────────────────────────────────┐
 │ Ethernet Header (14 bytes)                                       │
 │ ┌──────────────────────────────────────────────────────────────┐ │
@@ -105,7 +106,7 @@ A **connection** (or "flow") is uniquely identified by 5 values:
 2. This message includes the domain name in **plaintext** (not encrypted yet!)
 3. The server uses this to know which certificate to send
 
-```
+```text
 TLS Client Hello:
 ├── Version: TLS 1.2
 ├── Random: [32 bytes]
@@ -123,10 +124,10 @@ TLS Client Hello:
 
 ### What This Project Does
 
-```
+```text
 ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
 │ Wireshark   │     │ DPI Engine  │     │ Output      │
-│ Capture     │ ──► │             │ ──► │ PCAP        │
+│ Capture     │ ──► │ (Node.js)   │ ──► │ PCAP        │
 │ (input.pcap)│     │ - Parse     │     │ (filtered)  │
 └─────────────┘     │ - Classify  │     └─────────────┘
                     │ - Block     │
@@ -138,37 +139,29 @@ TLS Client Hello:
 
 | Version | File | Use Case |
 |---------|------|----------|
-| Simple (Single-threaded) | `src/main_working.cpp` | Learning, small captures |
-| Multi-threaded | `src/dpi_mt.cpp` | Production, large captures |
+| Simple | `src/main_simple.js` | Learning, small captures |
+| Production / Architecture | `src/main_dpi.js` | Complex batch, pipelined parsing, mimicking production designs |
 
 ---
 
 ## 4. File Structure
 
-```
+```text
 packet_analyzer/
-├── include/                    # Header files (declarations)
-│   ├── pcap_reader.h          # PCAP file reading
-│   ├── packet_parser.h        # Network protocol parsing
-│   ├── sni_extractor.h        # TLS/HTTP inspection
-│   ├── types.h                # Data structures (FiveTuple, AppType, etc.)
-│   ├── rule_manager.h         # Blocking rules (multi-threaded version)
-│   ├── connection_tracker.h   # Flow tracking (multi-threaded version)
-│   ├── load_balancer.h        # LB thread (multi-threaded version)
-│   ├── fast_path.h            # FP thread (multi-threaded version)
-│   ├── thread_safe_queue.h    # Thread-safe queue
-│   └── dpi_engine.h           # Main orchestrator
-│
 ├── src/                        # Implementation files
-│   ├── pcap_reader.cpp        # PCAP file handling
-│   ├── packet_parser.cpp      # Protocol parsing
-│   ├── sni_extractor.cpp      # SNI/Host extraction
-│   ├── types.cpp              # Helper functions
-│   ├── main_working.cpp       # ★ SIMPLE VERSION ★
-│   ├── dpi_mt.cpp             # ★ MULTI-THREADED VERSION ★
-│   └── [other files]          # Supporting code
+│   ├── pcap_reader.js         # PCAP file handling with Node fs
+│   ├── packet_parser.js       # Protocol parsing using Node Buffers
+│   ├── sni_extractor.js       # SNI/Host extraction on payloads
+│   ├── types.js               # Helper classes and JS structs
+│   ├── main_simple.js         # ★ SIMPLE VERSION ★
+│   ├── main_dpi.js            # ★ EVENT-DRIVEN / PIPELINED VERSION ★
+│   ├── dpi_engine.js          # Main orchestrator for DPI logic
+│   ├── rule_manager.js        # Blocking components
+│   ├── connection_tracker.js  # Connection Map states
+│   ├── fast_path.js           # DPI inspection and processing
+│   └── load_balancer.js       # LB packet orchestration dispatch
 │
-├── generate_test_pcap.py      # Creates test data
+├── generate_test_pcap.js      # Creates test data using Buffer arrays
 ├── test_dpi.pcap              # Sample capture with various traffic
 └── README.md                  # This file!
 ```
@@ -177,22 +170,22 @@ packet_analyzer/
 
 ## 5. The Journey of a Packet (Simple Version)
 
-Let's trace a single packet through `main_working.cpp`:
+Let's trace a single packet through `main_simple.js`:
 
 ### Step 1: Read PCAP File
 
-```cpp
-PcapReader reader;
+```javascript
+const reader = new PcapReader();
 reader.open("capture.pcap");
 ```
 
 **What happens:**
-1. Open the file in binary mode
-2. Read the 24-byte global header (magic number, version, etc.)
-3. Verify it's a valid PCAP file
+1. Open the file synchronously with `fs.openSync`
+2. Read the 24-byte global header (magic number, version, etc.) into a Buffer
+3. Verify it's a valid PCAP file natively
 
 **PCAP File Format:**
-```
+```text
 ┌────────────────────────────┐
 │ Global Header (24 bytes)   │  ← Read once at start
 ├────────────────────────────┤
@@ -208,27 +201,30 @@ reader.open("capture.pcap");
 
 ### Step 2: Read Each Packet
 
-```cpp
+```javascript
+const { RawPacket } = require('./pcap_reader');
+const raw = new RawPacket();
+
 while (reader.readNextPacket(raw)) {
-    // raw.data contains the packet bytes
+    // raw.data contains the packet bytes (Node Buffer)
     // raw.header contains timestamp and length
 }
 ```
 
 **What happens:**
-1. Read 16-byte packet header
-2. Read N bytes of packet data (N = header.incl_len)
-3. Return false when no more packets
+1. Read 16-byte packet header buffer
+2. Read N bytes of packet data buffer (N = header.incl_len)
+3. Return undefined when no more packets
 
 ### Step 3: Parse Protocol Headers
 
-```cpp
-PacketParser::parse(raw, parsed);
+```javascript
+const parsed = PacketParser.parse(raw);
 ```
 
-**What happens (in packet_parser.cpp):**
+**What happens (in packet_parser.js):**
 
-```
+```text
 raw.data bytes:
 [0-13]   Ethernet Header
 [14-33]  IP Header  
@@ -247,23 +243,23 @@ parsed.has_tcp  = true
 ```
 
 **Parsing the Ethernet Header (14 bytes):**
-```
+```text
 Bytes 0-5:   Destination MAC
 Bytes 6-11:  Source MAC
 Bytes 12-13: EtherType (0x0800 = IPv4)
 ```
 
 **Parsing the IP Header (20+ bytes):**
-```
+```text
 Byte 0:      Version (4 bits) + Header Length (4 bits)
 Byte 8:      TTL (Time To Live)
 Byte 9:      Protocol (6=TCP, 17=UDP)
-Bytes 12-15: Source IP
+Bytes 12-15: Source IP (using buffer.readUInt32LE/BE)
 Bytes 16-19: Destination IP
 ```
 
 **Parsing the TCP Header (20+ bytes):**
-```
+```text
 Bytes 0-1:   Source Port
 Bytes 2-3:   Destination Port
 Bytes 4-7:   Sequence Number
@@ -274,51 +270,52 @@ Byte 13:     Flags (SYN, ACK, FIN, etc.)
 
 ### Step 4: Create Five-Tuple and Look Up Flow
 
-```cpp
-FiveTuple tuple;
-tuple.src_ip = parseIP(parsed.src_ip);
-tuple.dst_ip = parseIP(parsed.dest_ip);
-tuple.src_port = parsed.src_port;
-tuple.dst_port = parsed.dest_port;
-tuple.protocol = parsed.protocol;
+```javascript
+const tuple = new FiveTuple(
+    ipStringToNumber(parsed.src_ip),
+    ipStringToNumber(parsed.dest_ip),
+    parsed.src_port,
+    parsed.dest_port,
+    parsed.protocol
+);
 
-Flow& flow = flows[tuple];  // Get or create
+let flow = flows.get(tuple.hashKey);  // Get or create via Map
 ```
 
 **What happens:**
-- The flow table is a hash map: `FiveTuple → Flow`
+- The flow table is an ES6 `Map` object: `tuple.hashKey → Connection`
 - If this 5-tuple exists, we get the existing flow
 - If not, a new flow is created
-- All packets with the same 5-tuple share the same flow
+- All packets with the same 5-tuple share the same flow tracking instance
 
 ### Step 5: Extract SNI (Deep Packet Inspection)
 
-```cpp
+```javascript
 // For HTTPS traffic (port 443)
-if (pkt.tuple.dst_port == 443 && pkt.payload_length > 5) {
-    auto sni = SNIExtractor::extract(payload, payload_length);
+if (parsed.has_tcp && parsed.dest_port === 443 && parsed.payload_length > 5) {
+    const sni = SNIExtractor.extract(parsed.payload_data, parsed.payload_length);
     if (sni) {
-        flow.sni = *sni;                    // "www.youtube.com"
-        flow.app_type = sniToAppType(*sni); // AppType::YOUTUBE
+        flow.sni = sni;                       // "www.youtube.com"
+        flow.app_type = sniToAppType(sni);    // AppType.YOUTUBE
     }
 }
 ```
 
-**What happens (in sni_extractor.cpp):**
+**What happens (in sni_extractor.js):**
 
 1. **Check if it's a TLS Client Hello:**
-   ```
+   ```text
    Byte 0: Content Type = 0x16 (Handshake) ✓
    Byte 5: Handshake Type = 0x01 (Client Hello) ✓
    ```
 
 2. **Navigate to Extensions:**
-   ```
+   ```text
    Skip: Version, Random, Session ID, Cipher Suites, Compression
    ```
 
 3. **Find SNI Extension (type 0x0000):**
-   ```
+   ```text
    Extension Type: 0x0000 (SNI)
    Extension Length: N
    SNI List Length: M
@@ -328,32 +325,32 @@ if (pkt.tuple.dst_port == 443 && pkt.payload_length > 5) {
    ```
 
 4. **Map SNI to App Type:**
-   ```cpp
-   // In types.cpp
-   if (sni.find("youtube") != std::string::npos) {
-       return AppType::YOUTUBE;
+   ```javascript
+   // In types.js
+   if (sni.includes("youtube")) {
+       return AppType.YOUTUBE;
    }
    ```
 
 ### Step 6: Check Blocking Rules
 
-```cpp
-if (rules.isBlocked(tuple.src_ip, flow.app_type, flow.sni)) {
+```javascript
+if (rule_manager.isBlocked(tuple.src_ip, flow.app_type, flow.sni)) {
     flow.blocked = true;
 }
 ```
 
 **What happens:**
-```cpp
+```javascript
 // Check IP blacklist
-if (blocked_ips.count(src_ip)) return true;
+if (blocked_ips.has(src_ip)) return true;
 
 // Check app blacklist
-if (blocked_apps.count(app)) return true;
+if (blocked_apps.has(app)) return true;
 
 // Check domain blacklist (substring match)
-for (const auto& dom : blocked_domains) {
-    if (sni.find(dom) != std::string::npos) return true;
+for (const dom of blocked_domains) {
+    if (sni.includes(dom)) return true;
 }
 
 return false;
@@ -361,24 +358,24 @@ return false;
 
 ### Step 7: Forward or Drop
 
-```cpp
+```javascript
 if (flow.blocked) {
     dropped++;
     // Don't write to output
 } else {
     forwarded++;
-    // Write packet to output file
-    output.write(packet_header);
-    output.write(packet_data);
+    // Write packet to output file stream buffer
+    fs.writeSync(fd, packet_header_buffer);
+    fs.writeSync(fd, packet_data_buffer);
 }
 ```
 
 ### Step 8: Generate Report
 
 After processing all packets:
-```cpp
+```javascript
 // Count apps
-for (const auto& [tuple, flow] : flows) {
+for (const flow of flows.values()) {
     app_stats[flow.app_type]++;
 }
 
@@ -390,56 +387,56 @@ for (const auto& [tuple, flow] : flows) {
 
 ---
 
-## 6. The Journey of a Packet (Multi-threaded Version)
+## 6. The Journey of a Packet (Event-Driven Production Version)
 
-The multi-threaded version (`dpi_mt.cpp`) adds **parallelism** for high performance:
+The pipelined version (`main_dpi.js` with `dpi_engine.js`) mimics enterprise routing architectures. In a Node.js single-threaded environment, we use Class modularity to perform batch dispatching through LoadBalancers and FastPath Processors. This architecture allows developers to easily drop in `worker_threads` for scaling across CPUs.
 
 ### Architecture Overview
 
-```
-                    ┌─────────────────┐
-                    │  Reader Thread  │
-                    │  (reads PCAP)   │
-                    └────────┬────────┘
-                             │
-              ┌──────────────┴──────────────┐
-              │      hash(5-tuple) % 2      │
-              ▼                             ▼
-    ┌─────────────────┐           ┌─────────────────┐
-    │  LB0 Thread     │           │  LB1 Thread     │
-    │  (Load Balancer)│           │  (Load Balancer)│
-    └────────┬────────┘           └────────┬────────┘
-             │                             │
-      ┌──────┴──────┐               ┌──────┴──────┐
-      │hash % 2     │               │hash % 2     │
-      ▼             ▼               ▼             ▼
-┌──────────┐ ┌──────────┐   ┌──────────┐ ┌──────────┐
-│FP0 Thread│ │FP1 Thread│   │FP2 Thread│ │FP3 Thread│
-│(Fast Path)│ │(Fast Path)│   │(Fast Path)│ │(Fast Path)│
-└─────┬────┘ └─────┬────┘   └─────┬────┘ └─────┬────┘
-      │            │              │            │
-      └────────────┴──────────────┴────────────┘
-                          │
-                          ▼
-              ┌───────────────────────┐
-              │   Output Queue        │
-              └───────────┬───────────┘
-                          │
-                          ▼
-              ┌───────────────────────┐
-              │  Output Writer Thread │
-              │  (writes to PCAP)     │
-              └───────────────────────┘
+```text
+                     ┌─────────────────┐
+                     │ PcapReader File │
+                     │  (reads PCAP)   │
+                     └────────┬────────┘
+                              │
+               ┌──────────────┴──────────────┐
+               │      hash(5-tuple) % 2      │
+               ▼                             ▼
+     ┌─────────────────┐           ┌─────────────────┐
+     │  LB0 Class      │           │  LB1 Class      │
+     │  (Load Balancer)│           │  (Load Balancer)│
+     └────────┬────────┘           └────────┬────────┘
+              │                             │
+       ┌──────┴──────┐               ┌──────┴──────┐
+       │hash % 2     │               │hash % 2     │
+       ▼             ▼               ▼             ▼
+ ┌──────────┐ ┌──────────┐   ┌──────────┐ ┌──────────┐
+ │FP0 Map   │ │FP1 Map   │   │FP2 Map   │ │FP3 Map   │
+ │(Fast Path)│ │(Fast Path)│   │(Fast Path)│ │(Fast Path)│
+ └─────┬────┘ └─────┬────┘   └─────┬────┘ └─────┬────┘
+       │            │              │            │
+       └────────────┴──────────────┴────────────┘
+                           │
+                           ▼
+               ┌───────────────────────┐
+               │   Output Buffer Array │
+               └───────────┬───────────┘
+                           │
+                           ▼
+               ┌───────────────────────┐
+               │  fs.writeSync flush   │
+               │  (writes to PCAP)     │
+               └───────────────────────┘
 ```
 
 ### Why This Design?
 
-1. **Load Balancers (LBs):** Distribute work across FPs
-2. **Fast Paths (FPs):** Do the actual DPI processing
-3. **Consistent Hashing:** Same 5-tuple always goes to same FP
+1. **Load Balancers (LBs):** Distribute batch arrays across FPs
+2. **Fast Paths (FPs):** Do the actual DPI processing inside their localized `Map` collections.
+3. **Consistent Hashing:** Same 5-tuple always evaluates to the same FP string key and JS Object.
 
 **Why consistent hashing matters:**
-```
+```text
 Connection: 192.168.1.100:54321 → 142.250.185.206:443
 
 Packet 1 (SYN):         hash → FP2
@@ -448,241 +445,209 @@ Packet 3 (Client Hello): hash → FP2  (same FP!)
 Packet 4 (Data):        hash → FP2  (same FP!)
 
 All packets of this connection go to FP2.
-FP2 can track the flow state correctly.
+FP2 can track the flow state correctly in its isolated map.
 ```
 
 ### Detailed Flow
 
-#### Step 1: Reader Thread
+#### Step 1: Reader Orchestrator
 
-```cpp
-// Main thread reads PCAP
-while (reader.readNextPacket(raw)) {
-    Packet pkt = createPacket(raw);
+```javascript
+while (true) {
+    const raw = new RawPacket();
+    if (!reader.readNextPacket(raw)) break;
     
-    // Hash to select Load Balancer
-    size_t lb_idx = hash(pkt.tuple) % num_lbs;
+    const parsed = PacketParser.parse(raw);
+    const job = createPacketJob(raw, parsed, id++);
     
-    // Push to LB's queue
-    lbs_[lb_idx]->queue().push(pkt);
+    batch.push(job);
+    if (batch.length === 1000) {
+        lb_manager.processPackets(batch);
+        batch = [];
+    }
 }
 ```
 
-#### Step 2: Load Balancer Thread
+#### Step 2: Load Balancer Node
 
-```cpp
-void LoadBalancer::run() {
-    while (running_) {
-        // Pop from my input queue
-        auto pkt = input_queue_.pop();
-        
+```javascript
+processPackets(batch) {
+    for (const job of batch) {
         // Hash to select Fast Path
-        size_t fp_idx = hash(pkt.tuple) % num_fps_;
+        const fp_idx = this.hash(job.tuple.hashKey) % this.num_fps;
         
-        // Push to FP's queue
-        fps_[fp_idx]->queue().push(pkt);
+        // Push to FP's processing function
+        this.fps[fp_idx].process(job);
     }
 }
 ```
 
-#### Step 3: Fast Path Thread
+#### Step 3: Fast Path Execution
 
-```cpp
-void FastPath::run() {
-    while (running_) {
-        // Pop from my input queue
-        auto pkt = input_queue_.pop();
-        
-        // Look up flow (each FP has its own flow table)
-        Flow& flow = flows_[pkt.tuple];
-        
-        // Classify (SNI extraction)
-        classifyFlow(pkt, flow);
-        
-        // Check rules
-        if (rules_->isBlocked(pkt.tuple.src_ip, flow.app_type, flow.sni)) {
-            stats_->dropped++;
-        } else {
-            // Forward: push to output queue
-            output_queue_->push(pkt);
-        }
-    }
-}
-```
-
-#### Step 4: Output Writer Thread
-
-```cpp
-void outputThread() {
-    while (running_ || output_queue_.size() > 0) {
-        auto pkt = output_queue_.pop();
-        
-        // Write to output file
-        output_file.write(packet_header);
-        output_file.write(pkt.data);
-    }
-}
-```
-
-### Thread-Safe Queue
-
-The magic that makes multi-threading work:
-
-```cpp
-template<typename T>
-class TSQueue {
-    std::queue<T> queue_;
-    std::mutex mutex_;
-    std::condition_variable not_empty_;
-    std::condition_variable not_full_;
+```javascript
+process(job) {
+    // Look up flow (each FP has its own flow map)
+    const flow = this.flows.get(job.tuple.hashKey);
     
-    void push(T item) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push(item);
-        not_empty_.notify_one();  // Wake up waiting consumer
-    }
+    // Classify (SNI extraction)
+    this.classifyFlow(job, flow);
     
-    T pop() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        not_empty_.wait(lock, [&]{ return !queue_.empty(); });
-        T item = queue_.front();
-        queue_.pop();
-        return item;
+    // Check rules
+    if (this.rule_manager.isBlocked(job.tuple.src_ip, flow.app_type, flow.sni)) {
+        this.stats.dropped++;
+        this.outputCb(job, PacketAction.DROP);
+    } else {
+        // Forward: push to output dispatcher
+        this.outputCb(job, PacketAction.FORWARD);
     }
-};
+}
 ```
 
-**How it works:**
-- `push()`: Producer adds item, signals waiting consumers
-- `pop()`: Consumer waits until item available, then takes it
-- `mutex`: Only one thread can access at a time
-- `condition_variable`: Efficient waiting (no busy-loop)
+#### Step 4: Output IO
+
+```javascript
+writeOutputPacket(job) {
+    this.output_buffer.push(headerBuffer);
+    this.output_buffer.push(job.data);
+    
+    if (this.output_buffer.length >= 200) { // Flush every 100 packets
+        const combined = Buffer.concat(this.output_buffer);
+        fs.writeSync(this.output_fd, combined);
+        this.output_buffer = [];
+    }
+}
+```
 
 ---
 
 ## 7. Deep Dive: Each Component
 
-### pcap_reader.h / pcap_reader.cpp
+### pcap_reader.js
 
 **Purpose:** Read network captures saved by Wireshark
 
 **Key structures:**
-```cpp
-struct PcapGlobalHeader {
-    uint32_t magic_number;   // 0xa1b2c3d4 identifies PCAP
-    uint16_t version_major;  // Usually 2
-    uint16_t version_minor;  // Usually 4
-    uint32_t snaplen;        // Max packet size captured
-    uint32_t network;        // 1 = Ethernet
-};
+```javascript
+class PcapGlobalHeader {
+    constructor() {
+        this.magic_number = 0;   // 0xa1b2c3d4 identifies PCAP
+        this.version_major = 0;  // Usually 2
+        this.version_minor = 0;  // Usually 4
+        this.snaplen = 0;        // Max packet size captured
+        this.network = 0;        // 1 = Ethernet
+    }
+}
 
-struct PcapPacketHeader {
-    uint32_t ts_sec;         // Timestamp (seconds)
-    uint32_t ts_usec;        // Timestamp (microseconds)
-    uint32_t incl_len;       // Bytes saved in file
-    uint32_t orig_len;       // Original packet size
-};
+class PcapPacketHeader {
+    constructor() {
+        this.ts_sec = 0;         // Timestamp (seconds)
+        this.ts_usec = 0;        // Timestamp (microseconds)
+        this.incl_len = 0;       // Bytes saved in file
+        this.orig_len = 0;       // Original packet size
+    }
+}
 ```
 
 **Key functions:**
-- `open(filename)`: Open PCAP, validate header
-- `readNextPacket(raw)`: Read next packet into buffer
-- `close()`: Clean up
+- `open(filename)`: Open PCAP via `fs.openSync`, validate header
+- `readNextPacket(raw)`: Read next packet into buffer slice
+- `close()`: Clean up Handle
 
-### packet_parser.h / packet_parser.cpp
+### packet_parser.js
 
 **Purpose:** Extract protocol fields from raw bytes
 
 **Key function:**
-```cpp
-bool PacketParser::parse(const RawPacket& raw, ParsedPacket& parsed) {
-    parseEthernet(...);  // Extract MACs, EtherType
-    parseIPv4(...);      // Extract IPs, protocol, TTL
-    parseTCP(...);       // Extract ports, flags, seq numbers
+```javascript
+static parse(raw) {
+    // Data is a Node Buffer.
+    parseEthernet(raw, parsed);  // Extract MACs, EtherType
+    parseIPv4(raw, parsed);      // Extract IPs, protocol, TTL
+    parseTCP(raw, parsed);       // Extract ports, flags, seq numbers
     // OR
-    parseUDP(...);       // Extract ports
+    parseUDP(raw, parsed);       // Extract ports
+    return parsed;
 }
 ```
 
 **Important concepts:**
 
-*Network Byte Order:* Network protocols use big-endian (most significant byte first). Your computer might use little-endian. We use `ntohs()` and `ntohl()` to convert:
-```cpp
-// ntohs = Network TO Host Short (16-bit)
-uint16_t port = ntohs(*(uint16_t*)(data + offset));
+*Network Byte Order:* Network protocols use big-endian (most significant byte first). Buffer naturally provides Big Endian methods out of the box so we don't have to bitshift:
+```javascript
+// Native Big Endian Short Translation
+parsed.src_port = data.readUInt16BE(offset);
 
-// ntohl = Network TO Host Long (32-bit)
-uint32_t seq = ntohl(*(uint32_t*)(data + offset));
+// Native Big Endian Long Translation
+parsed.seq_number = data.readUInt32BE(offset + 4);
 ```
 
-### sni_extractor.h / sni_extractor.cpp
+### sni_extractor.js
 
 **Purpose:** Extract domain names from TLS and HTTP
 
 **For TLS (HTTPS):**
-```cpp
-std::optional<std::string> SNIExtractor::extract(
-    const uint8_t* payload, 
-    size_t length
-) {
-    // 1. Verify TLS record header
-    // 2. Verify Client Hello handshake
-    // 3. Skip to extensions
-    // 4. Find SNI extension (type 0x0000)
-    // 5. Extract hostname string
+```javascript
+static extract(payload, length) {
+    // 1. Verify TLS record header (payload[0] === 0x16)
+    // 2. Verify Client Hello handshake (payload[5] === 0x01)
+    // 3. Skip to extensions via length calculations
+    // 4. Find SNI extension (type 0x0000) using readUInt16BE
+    // 5. Extract host using payload.subarray(...).toString('utf-8')
 }
 ```
 
 **For HTTP:**
-```cpp
-std::optional<std::string> HTTPHostExtractor::extract(
-    const uint8_t* payload,
-    size_t length
-) {
-    // 1. Verify HTTP request (GET, POST, etc.)
+```javascript
+static extract(payload, length) {
+    // 1. Verify HTTP request (GET, POST, etc.) using String casting
     // 2. Search for "Host: " header
-    // 3. Extract value until newline
+    // 3. Extract value until newline splitting
 }
 ```
 
-### types.h / types.cpp
+### types.js
 
-**Purpose:** Define data structures used throughout
+**Purpose:** Define data constants used throughout
 
 **FiveTuple:**
-```cpp
-struct FiveTuple {
-    uint32_t src_ip;
-    uint32_t dst_ip;
-    uint16_t src_port;
-    uint16_t dst_port;
-    uint8_t  protocol;
+```javascript
+class FiveTuple {
+    constructor(src_ip, dst_ip, src_port, dst_port, protocol) {
+        this.src_ip = src_ip;
+        this.dst_ip = dst_ip;
+        this.src_port = src_port;
+        this.dst_port = dst_port;
+        this.protocol = protocol;
+    }
     
-    bool operator==(const FiveTuple& other) const;
-};
+    get hashKey() {
+        // Fast property retrieval string representation for JS Maps
+        return `${this.src_ip}:${this.src_port}-${this.dst_ip}:${this.dst_port}-${this.protocol}`;
+    }
+}
 ```
 
 **AppType:**
-```cpp
-enum class AppType {
-    UNKNOWN,
-    HTTP,
-    HTTPS,
-    DNS,
-    GOOGLE,
-    YOUTUBE,
-    FACEBOOK,
+```javascript
+const AppType = {
+    UNKNOWN: 0,
+    HTTP: 1,
+    HTTPS: 2,
+    DNS: 3,
+    GOOGLE: 6,
+    YOUTUBE: 8,
+    FACEBOOK: 7,
     // ... more apps
 };
 ```
 
 **sniToAppType function:**
-```cpp
-AppType sniToAppType(const std::string& sni) {
-    if (sni.find("youtube") != std::string::npos) 
-        return AppType::YOUTUBE;
-    if (sni.find("facebook") != std::string::npos) 
-        return AppType::FACEBOOK;
+```javascript
+function sniToAppType(sni) {
+    if (sni.includes("youtube")) 
+        return AppType.YOUTUBE;
+    if (sni.includes("facebook")) 
+        return AppType.FACEBOOK;
     // ... more patterns
 }
 ```
@@ -695,7 +660,7 @@ AppType sniToAppType(const std::string& sni) {
 
 When you visit `https://www.youtube.com`:
 
-```
+```text
 ┌──────────┐                              ┌──────────┐
 │  Browser │                              │  Server  │
 └────┬─────┘                              └────┬─────┘
@@ -717,7 +682,7 @@ When you visit `https://www.youtube.com`:
 
 ### TLS Client Hello Structure
 
-```
+```text
 Byte 0:     Content Type = 0x16 (Handshake)
 Bytes 1-2:  Version = 0x0301 (TLS 1.0)
 Bytes 3-4:  Record Length
@@ -752,52 +717,47 @@ Extension Length: L
 
 ### Our Extraction Code (Simplified)
 
-```cpp
-std::optional<std::string> SNIExtractor::extract(
-    const uint8_t* payload, size_t length
-) {
+```javascript
+static extract(payload, length) {
     // Check TLS record header
-    if (payload[0] != 0x16) return std::nullopt;  // Not handshake
-    if (payload[5] != 0x01) return std::nullopt;  // Not Client Hello
+    if (payload[0] !== 0x16) return undefined;  // Not handshake
+    if (payload[5] !== 0x01) return undefined;  // Not Client Hello
     
-    size_t offset = 43;  // Skip to session ID
+    let offset = 43;  // Skip to session ID
     
     // Skip Session ID
-    uint8_t session_len = payload[offset];
+    const session_len = payload[offset];
     offset += 1 + session_len;
     
     // Skip Cipher Suites
-    uint16_t cipher_len = readUint16BE(payload + offset);
+    const cipher_len = payload.readUInt16BE(offset);
     offset += 2 + cipher_len;
     
     // Skip Compression Methods
-    uint8_t comp_len = payload[offset];
+    const comp_len = payload[offset];
     offset += 1 + comp_len;
     
     // Read Extensions Length
-    uint16_t ext_len = readUint16BE(payload + offset);
+    const ext_len = payload.readUInt16BE(offset);
     offset += 2;
     
     // Search for SNI extension
-    size_t ext_end = offset + ext_len;
+    const ext_end = offset + ext_len;
     while (offset + 4 <= ext_end) {
-        uint16_t ext_type = readUint16BE(payload + offset);
-        uint16_t ext_data_len = readUint16BE(payload + offset + 2);
+        const ext_type = payload.readUInt16BE(offset);
+        const ext_data_len = payload.readUInt16BE(offset + 2);
         offset += 4;
         
-        if (ext_type == 0x0000) {  // SNI!
+        if (ext_type === 0x0000) {  // SNI!
             // Parse SNI structure
-            uint16_t sni_len = readUint16BE(payload + offset + 3);
-            return std::string(
-                (char*)(payload + offset + 5), 
-                sni_len
-            );
+            const sni_len = payload.readUInt16BE(offset + 3);
+            return payload.subarray(offset + 5, offset + 5 + sni_len).toString('utf8');
         }
         
         offset += ext_data_len;
     }
     
-    return std::nullopt;  // SNI not found
+    return undefined;  // SNI not found
 }
 ```
 
@@ -815,7 +775,7 @@ std::optional<std::string> SNIExtractor::extract(
 
 ### The Blocking Flow
 
-```
+```text
 Packet arrives
       │
       ▼
@@ -839,16 +799,16 @@ Packet arrives
 
 ### Flow-Based Blocking
 
-**Important:** We block at the *flow* level, not packet level.
+**Important:** We block at the *flow* level, not packet level using our `Connection` structures.
 
-```
+```text
 Connection to YouTube:
   Packet 1 (SYN)           → No SNI yet, FORWARD
   Packet 2 (SYN-ACK)       → No SNI yet, FORWARD  
   Packet 3 (ACK)           → No SNI yet, FORWARD
   Packet 4 (Client Hello)  → SNI: www.youtube.com
                            → App: YOUTUBE (blocked!)
-                           → Mark flow as BLOCKED
+                           → Mark flow state as BLOCKED
                            → DROP this packet
   Packet 5 (Data)          → Flow is BLOCKED → DROP
   Packet 6 (Data)          → Flow is BLOCKED → DROP
@@ -858,7 +818,7 @@ Connection to YouTube:
 **Why this approach?**
 - We can't identify the app until we see the Client Hello
 - Once identified, we block all future packets of that flow
-- The connection will fail/timeout on the client
+- The connection will fail/timeout on the client without unnecessary redundant deep-packet inspection iterations.
 
 ---
 
@@ -866,59 +826,37 @@ Connection to YouTube:
 
 ### Prerequisites
 
-- **macOS/Linux** with C++17 compiler
-- **g++** or **clang++**
-- No external libraries needed!
+- **macOS/Linux/Windows** with Node.js installed
+- **Node v18+ Recommended**
+- No external libraries or NPM dependencies needed! Pure core `fs` and `crypto` modules.
 
-### Build Commands
-
-**Simple Version:**
-```bash
-g++ -std=c++17 -O2 -I include -o dpi_simple \
-    src/main_working.cpp \
-    src/pcap_reader.cpp \
-    src/packet_parser.cpp \
-    src/sni_extractor.cpp \
-    src/types.cpp
-```
-
-**Multi-threaded Version:**
-```bash
-g++ -std=c++17 -pthread -O2 -I include -o dpi_engine \
-    src/dpi_mt.cpp \
-    src/pcap_reader.cpp \
-    src/packet_parser.cpp \
-    src/sni_extractor.cpp \
-    src/types.cpp
-```
-
-### Running
+### Running the System
 
 **Basic usage:**
 ```bash
-./dpi_engine test_dpi.pcap output.pcap
+node src/main_dpi.js test_dpi.pcap output.pcap
 ```
 
-**With blocking:**
+**With active application blocking rules:**
 ```bash
-./dpi_engine test_dpi.pcap output.pcap \
+node src/main_dpi.js test_dpi.pcap output.pcap \
     --block-app YouTube \
     --block-app TikTok \
     --block-ip 192.168.1.50 \
     --block-domain facebook
 ```
 
-**Configure threads (multi-threaded only):**
+**Configure threads (virtual simulated dispatch arrays):**
 ```bash
-./dpi_engine input.pcap output.pcap --lbs 4 --fps 4
-# Creates 4 LB threads × 4 FP threads = 16 processing threads
+node src/main_dpi.js input.pcap output.pcap --lbs 4 --fps 4
+# Creates 4 LB modules × 4 FP maps = 16 processing buckets
 ```
 
 ### Creating Test Data
 
 ```bash
-python3 generate_test_pcap.py
-# Creates test_dpi.pcap with sample traffic
+node generate_test_pcap.js
+# Creates test_dpi.pcap with diverse networking traffic samples
 ```
 
 ---
@@ -927,9 +865,9 @@ python3 generate_test_pcap.py
 
 ### Sample Output
 
-```
+```text
 ╔══════════════════════════════════════════════════════════════╗
-║              DPI ENGINE v2.0 (Multi-threaded)                 ║
+║              DPI ENGINE v2.0 (Node.js)                        ║
 ╠══════════════════════════════════════════════════════════════╣
 ║ Load Balancers:  2    FPs per LB:  2    Total FPs:  4        ║
 ╚══════════════════════════════════════════════════════════════╝
@@ -937,8 +875,10 @@ python3 generate_test_pcap.py
 [Rules] Blocked app: YouTube
 [Rules] Blocked IP: 192.168.1.50
 
-[Reader] Processing packets...
-[Reader] Done reading 77 packets
+[Reader] Starting packet processing...
+[FP0] BLOCKED packet: App YouTube
+[FP3] BLOCKED packet: Domain www.tiktok.com
+[Reader] Finished reading 77 packets
 
 ╔══════════════════════════════════════════════════════════════╗
 ║                      PROCESSING REPORT                        ║
@@ -951,13 +891,9 @@ python3 generate_test_pcap.py
 ║ Forwarded:                    69                              ║
 ║ Dropped:                       8                              ║
 ╠══════════════════════════════════════════════════════════════╣
-║ THREAD STATISTICS                                             ║
-║   LB0 dispatched:             53                              ║
-║   LB1 dispatched:             24                              ║
-║   FP0 processed:              53                              ║
-║   FP1 processed:               0                              ║
-║   FP2 processed:               0                              ║
-║   FP3 processed:              24                              ║
+║ LOAD BALANCER STATISTICS                                      ║
+║   LB Received:                77                              ║
+║   LB Dispatched:              77                              ║
 ╠══════════════════════════════════════════════════════════════╣
 ║                   APPLICATION BREAKDOWN                       ║
 ╠══════════════════════════════════════════════════════════════╣
@@ -981,12 +917,12 @@ python3 generate_test_pcap.py
 
 | Section | Meaning |
 |---------|---------|
-| Configuration | Number of threads created |
+| Configuration | Number of internal modules dispatched |
 | Rules | Which blocking rules are active |
 | Total Packets | Packets read from input file |
 | Forwarded | Packets written to output file |
 | Dropped | Packets blocked (not written) |
-| Thread Statistics | Work distribution across threads |
+| Architecture Statistics | Work distribution across logical blocks |
 | Application Breakdown | Traffic classification results |
 | Detected SNIs | Actual domain names found |
 
@@ -997,38 +933,38 @@ python3 generate_test_pcap.py
 ### Ideas for Improvement
 
 1. **Add More App Signatures**
-   ```cpp
-   // In types.cpp
-   if (sni.find("twitch") != std::string::npos)
-       return AppType::TWITCH;
+   ```javascript
+   // In types.js
+   if (sni.includes("twitch"))
+       return AppType.TWITCH;
    ```
 
 2. **Add Bandwidth Throttling**
-   ```cpp
-   // Instead of DROP, delay packets
+   ```javascript
+   // Instead of DROP, delay packets via Promises or queueing
    if (shouldThrottle(flow)) {
-       std::this_thread::sleep_for(10ms);
+       await new Promise(resolve => setTimeout(resolve, 10)); // 10ms
    }
    ```
 
 3. **Add Live Statistics Dashboard**
-   ```cpp
-   // Separate thread printing stats every second
-   void statsThread() {
-       while (running) {
-           printStats();
-           sleep(1);
-       }
-   }
+   ```javascript
+   // Separate setTimeout hook printing stats every second
+   setInterval(() => {
+       console.log(engine.generateReport());
+   }, 1000);
    ```
 
-4. **Add QUIC/HTTP3 Support**
+4. **Convert Simulated Pipeline to native Node `worker_threads`**
+    - The structural `LoadBalancer` hashes connections across threads cleanly already. Simply migrate `FPProcess` to message posting boundaries and wrap the system callbacks with asynchronous IPC triggers.
+
+5. **Add QUIC/HTTP3 Support**
    - QUIC uses UDP on port 443
    - SNI is in the Initial packet (encrypted differently)
 
-5. **Add Persistent Rules**
-   - Save rules to file
-   - Load on startup
+6. **Add Persistent Rules**
+   - Save rules to `rules.json` file
+   - Load heavily aggregated patterns on startup
 
 ---
 
@@ -1036,18 +972,17 @@ python3 generate_test_pcap.py
 
 This DPI engine demonstrates:
 
-1. **Network Protocol Parsing** - Understanding packet structure
+1. **Network Protocol Parsing** - Understanding packet structure using JS Buffers
 2. **Deep Packet Inspection** - Looking inside encrypted connections
-3. **Flow Tracking** - Managing stateful connections
-4. **Multi-threaded Architecture** - Scaling with thread pools
-5. **Producer-Consumer Pattern** - Thread-safe queues
+3. **Flow Tracking** - Managing stateful connection mappings natively in Maps
+4. **Data Aggregation Architecture** - Dispatching states across logical event blocks for safety scale.
 
-The key insight is that even HTTPS traffic leaks the destination domain in the TLS handshake, allowing network operators to identify and control application usage.
+The key insight is that even HTTPS traffic leaks the destination domain in the TLS handshake, allowing system administrators to identify and govern application usage on any tech stack.
 
 ---
 
 ## Questions?
 
-If you have questions about any part of this project, the code is well-commented and follows the same flow described in this document. Start with the simple version (`main_working.cpp`) to understand the concepts, then move to the multi-threaded version (`dpi_mt.cpp`) to see how parallelism is added.
+If you have questions about any part of this project, the code is well-commented and follows the same flow described in this document. Start with the simple version (`src/main_simple.js`) to understand the basic file parsing concepts, then verify orchestration methodologies inside (`src/main_dpi.js` and `src/dpi_engine.js`) to see how processing logic is isolated properly in Javascript APIs.
 
 Happy learning! 🚀

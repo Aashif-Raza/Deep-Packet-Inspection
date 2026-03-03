@@ -1,0 +1,21 @@
+{
+  "name": "deep-packet-inspection",
+  "version": "1.0.0",
+  "description": "This document explains **everything** about this project - from basic networking concepts to the complete code architecture. After reading this, you should understand exactly how packets flow through the system without needing to read the code.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/perryvegehan/Packet_analyzer.git"
+  },
+  "keywords": [],
+  "author": "Md Aashif Raza",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/perryvegehan/Packet_analyzer/issues"
+  },
+  "homepage": "https://github.com/perryvegehan/Packet_analyzer#readme"
+}
